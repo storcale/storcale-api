@@ -209,7 +209,7 @@ describe("TNIV/group", () => {
 describe("EIC Cleanup", () => {
     test("Mark case inactive", async () => {
         await runTest("Mark case inactive", async () => {
-            await agent.delete("/api/eic/case").query({ username: "bacon", robloxId: 8185869115, caseId: 0, gameId: 67, groupId: 1 }).expect(200)
+            await agent.delete("/api/eic/case").query({ username: "bacon", robloxId: 1, caseId: 0, gameId: 67, groupId: 1 }).expect(200)
         })
     })
     test("Cleanup test case", async () => {
