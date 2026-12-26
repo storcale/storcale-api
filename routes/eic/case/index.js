@@ -138,6 +138,12 @@ router.post('/', async (req, res) => {
  *         schema:
  *           type: string
  *         description: Filter cases by Roblox username.
+*       - in: query
+ *         name: robloxId
+ *         required: false
+ *         schema:
+ *           type: string
+ *         description: Filter cases by Roblox id.
  *     responses:
  *       200:
  *         description: Matching case entries were updated.
@@ -185,13 +191,15 @@ router.post('/', async (req, res) => {
 router.delete('/', async (req, res) => {
     const caseId = req.query.caseId;
     const username = req.query.username;
-    if (((caseId === undefined || caseId === null ) && !username) ) {
-        return res.status(400).json({ error: 'Missing parameters. Username is at least required' });
+    const robloxId = req.query.robloxId;
+    if (((caseId === undefined || caseId === null )) ) {
+        return res.status(400).json({ error: 'Missing parameters. CaseId is at least required' });
     }
     try {
         let filter = {};
         if (caseId) filter.caseId = caseId;
         if (username) filter.robloxUsername = username;
+        if (robloxId) filter.robloxId = robloxId;
         const result = await Case.updateMany(filter,{$set: { active: false }});
         if (result.matchedCount === 0) {
             return res.status(404).json({ error: "Not found" });
@@ -199,6 +207,7 @@ router.delete('/', async (req, res) => {
         const notifier = new CaseNotifier({
             id: caseId || "N/A",
             robloxUsername: username || "N/A",
+            robloxId: robloxId || "N/A",
             weaponMechanic: "N/A"
         });
         await notifier.sendNewWebhook(false);
