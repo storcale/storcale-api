@@ -160,12 +160,12 @@ describe("EIC/Case", () => {
     })
     test("Get a Case", async () => {
         await runTest("Get a Case", async () => {
-            await agent.get("/api/eic/case").query({ username: "bacon", robloxId: 8185869115, caseId: 0 }).expect(200)
+            await agent.get("/api/eic/case").query({ username: "bacon", robloxId: 1, caseId: 0 }).expect(200)
         })
     })
     test("Log a ban", async () => {
         await runTest("Log a ban", async () => {
-            await agent.get("/api/eic/case").query({ caseId: 0, robloxId: 8185869115, gameId: 67, groupId: 1 }).expect(200)
+            await agent.get("/api/eic/case").query({ caseId: 0, robloxId: 1, gameId: 67, groupId: 1 }).expect(200)
         })
     })
 })

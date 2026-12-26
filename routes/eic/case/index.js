@@ -242,6 +242,12 @@ router.delete('/', async (req, res) => {
  *           type: string
  *         description: Return only cases matching this Roblox username.
  *       - in: query
+ *         name: robloxId
+ *         required: false
+ *         schema:
+ *           type: integer
+ *         description: Return only cases with this Roblox ID.
+ *       - in: query
  *         name: gameId
  *         required: false
  *         schema:
@@ -306,10 +312,12 @@ router.get('/', async (req, res) => {
     try {
         const caseId = req.query.caseId || null
         const username = req.query.username || ""
+        const robloxId = req.query.robloxId || null
         const gameId = req.query.gameId || null
         let filter = {}
         if (caseId) { filter.caseId = caseId }
         if (username) { filter.robloxUsername = username }
+        if (robloxId) { filter.robloxId = robloxId }
         if (gameId) { filter.activeBannedGames = { '$ne': gameId } }
         const cases = await Case.find(filter).sort({ createdAt: 1 }).lean();
         if (cases.length) {
