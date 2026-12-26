@@ -72,6 +72,7 @@ jobs:
           OFFICE_CODE: ${{ secrets.OFFICE_CODE }}
           CL_API_KEY: ${{ secrets.CL_API_KEY }}
           CL_CLAN_ID: ${{ secrets.CL_CLAN_ID }}
+          TNIC_API_KEY: ${{ secrets.TNIC_API_KEY }}
           NODE_OPTIONS: --experimental-vm-modules
           PUBLIC_DIRS: "admin-ui/login,login,api-docs,health"
         run: |

@@ -4,12 +4,22 @@ const Case = require(path.join(global.__basedir, 'db/schemas/eic/case.js'));
 const RegistryCase = require(path.join(global.__basedir, 'utils/registry.js'));
 const { getBlacklist } = require(path.join(global.__basedir, 'utils/clanLabs.js'));
 const { getGroupBlacklistsForUser } = require(path.join(global.__basedir, 'utils/clanLabs.js'))
+const { checkTnic } = require(path.join(global.__basedir, 'utils/tnic.js'));
+const PendingRequest = require(path.join(global.__basedir, 'db/schemas/pendingRequest.js'));
+
+// Checks listed here only raise a warning (request is left pending for manual review).
+// Every other check declines the request. Move names in/out to change the behaviour.
+const WARNING_CHECKS = new Set(['Registries', 'Xtracker','External DBs']);
+
 const CHECK_LABELS = {
     'AccountAge': 'Account Age',
     'EIC': 'EIC Case',
-    'Registries': 'External Registries',
+    'Registries': 'External Registries case',
     'User Blacklist': 'ClanLabs User Blacklist',
     'Group Blacklist': 'ClanLabs Group Blacklist',
+    'TNI check': 'TNI Membership',
+    'Xtracker check': 'Xtracker case',
+    'External DBs': 'External Info from External DBs by TNIC API',
 };
 
 function truncate(str, max) {
@@ -20,7 +30,7 @@ function flattenChecks(info) {
     return (info?.checks || [])
         .map((c) => {
             const [name, detail] = Object.entries(c || {})[0] || [];
-            return { name, label: CHECK_LABELS[name] || name, failed: detail?.result === true, reason: detail?.reason || '' };
+            return { name, label: CHECK_LABELS[name] || name, failed: detail?.result === true && detail?.severity !== 'warn', warned: detail?.result === true && detail?.severity === 'warn', reason: detail?.reason || '' };
         })
         .filter((c) => c.name);
 }
@@ -40,7 +50,7 @@ function buildInfoFields(info) {
     if (checks.length) {
         fields.push({
             name: 'Checks',
-            value: checks.map((c) => `${c.failed ? '❌' : '✅'} ${c.label}`).join('\n'),
+            value: checks.map((c) => `${c.failed ? '❌' : c.warned ? '⚠️' : '✅'} ${c.label}`).join('\n'),
             inline: false,
         });
     }
@@ -51,7 +61,64 @@ function buildInfoFields(info) {
 function buildFailedCheckFields(info) {
     return flattenChecks(info)
         .filter((c) => c.failed)
-        .map((c) => ({ name: `❌ ${c.label}`, value: c.reason || 'No details provided.', inline: false }));
+        .map((c) => ({ name: `❌ ${c.label}`, value: truncate(c.reason || 'No details provided.', 700), inline: false }));
+}
+
+// Break any "@" so text from external sources can't ping (the webhook route would deny the message)
+function defuseMentions(text) {
+    return String(text ?? '').replace(/@/g, '@\u200b');
+}
+
+function buildWarningFields(info) {
+    return flattenChecks(info)
+        .filter((c) => c.warned)
+        .map((c) => ({ name: `⚠️ ${c.label}`, value: truncate(defuseMentions(c.reason || 'No details provided.'), 700), inline: false }));
+}
+
+async function sendPendingWebhook(userId, groupId, username, info) {
+    let target = process.env.pendingWebhookCode;
+    if (process.env.NODE_ENV !== 'production') {
+        target = process.env.OFFICE_CODE;
+    }
+    const ping = "<@&934982832827281488>"
+    const passed = flattenChecks(info).filter((c) => !c.failed && !c.warned);
+    const embed = {
+        content: ping,
+        title: "⚠️ Join Request Pending Review",
+        description: `[${username}](https://www.roblox.com/users/${userId}/profile) needs a manual decision for group [${groupId}](https://www.roblox.com/groups/${groupId}).`,
+        color: 0xffcc00,
+        fields: [
+            { name: 'User ID', value: String(userId), inline: true },
+            { name: 'Group ID', value: String(groupId), inline: true },
+            { name: 'Account Age', value: formatAge(info), inline: true },
+            { name: 'Passed', value: passed.map((c) => `✅ ${c.label}`).join('\n') || 'None', inline: false },
+            ...buildWarningFields(info),
+        ],
+        footer: {
+            text: `The Vanguard Development Team ` + process.env.NODE_ENV,
+        },
+        timestamp: new Date().toISOString(),
+    };
+
+
+    const payload = {
+        username: 'Storcale-API',
+        embeds: [embed],
+    };
+
+    const baseUrl = process.env.NODE_ENV === 'production'
+        ? 'https://storcale-api.omegadev.xyz'
+        : 'http://localhost:9902';
+    const url = `${baseUrl}/api/tniv/webhooks?target=${encodeURIComponent(target)}`;
+
+    const response = await axios.post(url, payload, {
+        headers: {
+            'Content-Type': 'application/json',
+            'api-key': process.env.ADMIN_KEY || '',
+        },
+    });
+
+    return response.data;
 }
 
 // send webhook via api
@@ -63,7 +130,7 @@ async function sendAcceptedWebhook(userId, groupId, username, info) {
 
     const embed = {
         title: "Join Request Accepted",
-        description: `[${username}](https://www.roblox.com/users/{userId}/profile) has been accepted into group [${groupId}](https://www.roblox.com/groups/${groupId}).`,
+        description: `[${username}](https://www.roblox.com/users/${userId}/profile) has been accepted into group [${groupId}](https://www.roblox.com/groups/${groupId}).`,
         color: 0x00ff00,
         fields: [
             { name: 'User ID', value: String(userId), inline: true },
@@ -111,6 +178,7 @@ async function sendDeclinedWebhook(userId, groupId, reasonText, username, info) 
             { name: 'Reason', value: reasonText || "No reason specified (human requested).", inline: false },
             ...buildInfoFields(info),
             ...buildFailedCheckFields(info),
+            ...buildWarningFields(info),
         ],
         footer: {
             text: `The Vanguard Development Team ` + process.env.NODE_ENV,
@@ -316,16 +384,23 @@ class JoinRequest extends Group {
         this.userId = userId;
     }
 
-    async getJoinRequests() {
+    async getJoinRequests(maxPages = 1) {
         try {
             const params = this.userId
                 ? { filter: `user=="users/${this.userId}"` }
                 : { maxPageSize: 20 };
-            const requests = await axios.get(
-                `https://apis.roblox.com/cloud/v2/groups/${this.groupId}/join-requests`,
-                { headers: { "x-api-key": process.env.ROBLOX_API_KEY }, params }
-            );
-            return requests.data.groupJoinRequests;
+            const all = [];
+            let pageToken;
+            for (let page = 0; page < maxPages; page++) {
+                const requests = await axios.get(
+                    `https://apis.roblox.com/cloud/v2/groups/${this.groupId}/join-requests`,
+                    { headers: { "x-api-key": process.env.ROBLOX_API_KEY }, params: { ...params, pageToken } }
+                );
+                all.push(...(requests.data.groupJoinRequests || []));
+                pageToken = requests.data.nextPageToken;
+                if (!pageToken) break;
+            }
+            return all;
         } catch (err) {
             console.error('[getJoinRequests] Failed:', err?.response?.data || err.message);
             throw err;
@@ -339,6 +414,8 @@ class JoinRequest extends Group {
                 {},
                 { headers: { "x-api-key": process.env.ROBLOX_API_KEY } }
             );
+            this.clearPending()
+                .catch(e => console.error('[clearPending] Failed:', e.message));
             sendAcceptedWebhook(this.userId, this.groupId, username, info)
                 .catch(e =>
                     console.error('[sendAcceptedWebhook] Failed:', e?.response?.data || e?.message)
@@ -360,6 +437,8 @@ class JoinRequest extends Group {
                 {},
                 { headers: { "x-api-key": process.env.ROBLOX_API_KEY } }
             );
+            this.clearPending()
+                .catch(e => console.error('[clearPending] Failed:', e.message));
             sendDeclinedWebhook(this.userId, this.groupId, reasonText, username, info)
                 .catch(e =>
                     console.error('[sendDeclinedWebhook] Failed:', e?.response?.data || e?.message)
@@ -371,8 +450,26 @@ class JoinRequest extends Group {
             throw e;
         }
     }
+    async clearPending() {
+        await PendingRequest.deleteOne({ userId: String(this.userId), groupId: String(this.groupId) });
+    }
+
+
+    async holdForReview(username, info) {
+        const key = { userId: String(this.userId), groupId: String(this.groupId) };
+        const signature = flattenChecks(info).filter((c) => c.warned).map((c) => c.name).sort().join('|');
+        const existing = await PendingRequest.findOne(key).lean();
+        if (existing?.signature === signature) return false;
+
+        await sendPendingWebhook(this.userId, this.groupId, username, info);
+
+        await PendingRequest.updateOne(key, { signature }, { upsert: true });
+        return true;
+    }
+
     async processPending(n) {
-        const pending = await this.getJoinRequests();
+        // pending requests stay in the queue, so read past the first page
+        const pending = await this.getJoinRequests(3);
         let text = "";
         const data = [];
         if (!pending || pending.length === 0) {
@@ -385,9 +482,12 @@ class JoinRequest extends Group {
             try {
                 const result = await processUser(userId);
                 data.push(result);
-                if (result.result === true) {
+                if (result.status === 'accepted') {
                     await this.accept(result.username, result);
                     text += result.username + ": Accepted\n";
+                } else if (result.status === 'pending') {
+                    const notified = await this.holdForReview(result.username, result);
+                    text += result.username + `: Pending review${notified ? '' : ' (already reported)'}\n`;
                 } else {
                     await this.decline(result.reason, result.username, result);
                     text += result.username + ": Declined\n";
@@ -407,6 +507,12 @@ async function processUser(id) {
     try {
         const data = [];
         let failed = 0;
+        let warnings = 0;
+        const addCheck = (name, triggered, reason, extra = {}) => {
+            const severity = WARNING_CHECKS.has(name) ? 'warn' : 'fail';
+            if (triggered) severity === 'warn' ? warnings++ : failed++;
+            data.push({ [name]: { result: triggered, severity, reason: triggered ? reason() : '', username, ...extra } });
+        };
         const user = new User(id);
         const userInfo = await user.getInfo();
         const groups = await user.getGroups()
@@ -414,60 +520,42 @@ async function processUser(id) {
         const accountAge = new Date(userInfo.createTime).getTime();
 
         const ageInDays = (Date.now() - accountAge) / (1000 * 60 * 60 * 24);
-        // Age 
-        const tooNew = ageInDays < 100;
-        if (tooNew) failed += 1;
-        data.push({ "AccountAge": { result: tooNew, reason: tooNew ? `Account is too new (${Math.floor(ageInDays)} days old, minimum is 100)` : '', age: ageInDays, username } });
+        // Age
+        addCheck('AccountAge', ageInDays < 100, () => `Account is too new (${Math.floor(ageInDays)} days old, minimum is 100)`, { age: ageInDays });
 
         // EIC
         const caseData = await Case.findOne({ robloxId: id, active: true });
-        if (caseData) failed += 1;
-        data.push({ "EIC": { result: !!caseData, reason: caseData ? `User has an active case in ${caseData.weaponMechanic}` : '', username } });
+        addCheck('EIC', !!caseData, () => `User has an active case in ${caseData.weaponMechanic}`);
 
         // Registries
         const registry = new RegistryCase(null, `${id}`, true);
         const found = await registry.getCases();
         const cases = Array.isArray(found) ? found : (found ? [found] : []);
-        const hit = cases.length > 0;
-        if (hit) failed += 1;
-        data.push({
-            "Registries": {
-                result: hit,
-                reason: hit ? cases.map(c => `**${c.source}**: ${c.usernames}\nCategory: ${c.category} | Type: ${c.type} | Strike: ${c.strike}\nNotes: ${c.notes}\nEnd date: ${c.end_date}`).join('\n\n') : '',
-                username
-            }
-        });
+        addCheck('Registries', cases.length > 0, () => cases.map(c => `**${c.source}**: ${c.usernames}\nCategory: ${c.category} | Type: ${c.type} | Strike: ${c.strike}\nNotes: ${c.notes}\nEnd date: ${c.end_date}`).join('\n\n'));
 
         // ClanLabs user blacklist
         const blacklist = await getBlacklist("User", id);
-        if (blacklist) failed += 1;
-        data.push({ "User Blacklist": { result: !!blacklist, reason: blacklist ? `User is blacklisted on ClanLabs: ${blacklist.name} (${blacklist.description})` : '', username } });
+        addCheck('User Blacklist', !!blacklist, () => `User is blacklisted on ClanLabs: ${blacklist.name} (${blacklist.description})`);
 
-        const groupBlacklists = await getGroupBlacklistsForUser(id,groups);
+        const groupBlacklists = await getGroupBlacklistsForUser(id, groups);
         const inBlacklistedGroup = Array.isArray(groupBlacklists) && groupBlacklists.length > 0;
-        if (inBlacklistedGroup) failed += 1;
-        data.push({
-            "Group Blacklist": {
-                result: inBlacklistedGroup,
-                reason: inBlacklistedGroup ? `User is blacklisted in ClanLabs for being in ${groupBlacklists.length} group(s): ${groupBlacklists.map(g => g.name + ': ' + g.description).join('\n')}` : '',
-                username,
-                groupBlacklists
-            }
-        });
+        addCheck('Group Blacklist', inBlacklistedGroup, () => `User is blacklisted in ClanLabs for being in ${groupBlacklists.length} group(s): ${groupBlacklists.map(g => g.name + ': ' + g.description).join('\n')}`, { groupBlacklists });
 
-        // Check if in  TNI
-        const inTni = groups.includes(1174414) 
-        if(!inTni) failed+=1
-        data.push({
-            "TNI check": {
-                result: !inTni,
-                reason: !inTni ? `User is not in TNI` : '',
-                username
-            }
-        });
+        // TNIC API external check
+        const tnic = await checkTnic(id);
+        console.log(tnic)
+        addCheck('External DBs', tnic.triggered, () => tnic.reason);
+        // TODO Xtracker
+
+        // Check if in TNI
+        addCheck('TNI check', !groups.includes(1174414), () => 'User is not in TNI');
         console.log(data)
         // TODO rotector spidereye tnic api etc
-        return { result: failed === 0, reason: failed === 0 ? "Passed all checks." : `Failed ${failed} check(s).`, checks: data, username, age: ageInDays, createdAt: Number.isFinite(accountAge) ? Math.floor(accountAge / 1000) : null };
+        const status = failed > 0 ? 'declined' : warnings > 0 ? 'pending' : 'accepted';
+        const reason = status === 'declined' ? `Failed ${failed} check(s).`
+            : status === 'pending' ? `Pending review: ${warnings} warning(s).`
+                : 'Passed all checks.';
+        return { result: status === 'accepted', status, reason, checks: data, username, age: ageInDays, createdAt: Number.isFinite(accountAge) ? Math.floor(accountAge / 1000) : null };
     } catch (err) {
         console.error('[processPending] Failed:', err?.response?.data || err.message);
         throw err;
