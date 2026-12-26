@@ -256,6 +256,27 @@ describe("ClanLabs", () => {
     });
 });
 
+describe("xTracker", () => {
+    test("Check registry", async () => {
+        await runTest("Get xTracker registry case", async () => {
+            const { checkRegistry } = require(path.join(global.__basedir, 'utils/xtracker.js'));
+            const result = await checkRegistry("9605394244"); // random
+            console.log(result)
+            expect(result.triggered).toBe(true);
+        });
+        
+    });
+    /**test("Check ownership", async () => {
+        await runTest("get xTracker cheat ownership case", async () => {
+            const { checkOwnership } = require(path.join(global.__basedir, 'utils/xtracker.js'));
+            const result = await checkOwnership("1247196944"); // random
+            console.log(result)
+            expect(result.triggered).toBe(true);
+        });
+    });
+    */
+});
+
 describe("Join Requests", () => {
     test("Process and deny request", async () => {
         await runTest("Process and deny request", async () => {

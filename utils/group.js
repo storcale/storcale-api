@@ -5,6 +5,7 @@ const RegistryCase = require(path.join(global.__basedir, 'utils/registry.js'));
 const { getBlacklist } = require(path.join(global.__basedir, 'utils/clanLabs.js'));
 const { getGroupBlacklistsForUser } = require(path.join(global.__basedir, 'utils/clanLabs.js'))
 const { checkTnic } = require(path.join(global.__basedir, 'utils/tnic.js'));
+const { checkRegistry } = require(path.join(global.__basedir, 'utils/xtracker.js'));
 const PendingRequest = require(path.join(global.__basedir, 'db/schemas/pendingRequest.js'));
 
 // Checks listed here only raise a warning (request is left pending for manual review).
@@ -543,14 +544,15 @@ async function processUser(id) {
 
         // TNIC API external check
         const tnic = await checkTnic(id);
-        console.log(tnic)
         addCheck('External DBs', tnic.triggered, () => tnic.reason);
-        // TODO Xtracker
+        
+        // Xtracker
+        const xtracker = await checkRegistry(id);
+        addCheck('Xtracker check', xtracker.triggered, () => xtracker.reason);
 
         // Check if in TNI
         addCheck('TNI check', !groups.includes(1174414), () => 'User is not in TNI');
-        console.log(data)
-        // TODO rotector spidereye tnic api etc
+        // TODO rotector spidereye etc
         const status = failed > 0 ? 'declined' : warnings > 0 ? 'pending' : 'accepted';
         const reason = status === 'declined' ? `Failed ${failed} check(s).`
             : status === 'pending' ? `Pending review: ${warnings} warning(s).`
